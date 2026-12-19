@@ -1,0 +1,193 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+$LOAD_PATH.unshift(File.expand_path('../lib', __dir__))
+
+require 'json'
+require 'benchmark'
+require 'optparse'
+require 'mustache'
+require 'mustache/studio'
+
+module MustacheForgeCLI
+  module_function
+
+  def run(argv)
+    cmd = argv.shift || 'help'
+
+    case cmd
+    when 'render'
+      cmd_render(argv)
+    when 'validate'
+      cmd_validate(argv)
+    when 'inspect'
+      cmd_inspect(argv)
+    when 'bench'
+      cmd_bench(argv)
+    when 'serve', 'studio'
+      cmd_serve(argv)
+    when 'version', '-v', '--version'
+      puts "MustacheForge v#{Mustache::VERSION}"
+    when 'help', '-h', '--help'
+      print_help
+    else
+      warn "Unknown command: '#{cmd}'"
+      print_help
+      exit 1
+    end
+  rescue JSON::ParserError => e
+    warn "Error: Invalid JSON input (#{e.message})"
+    exit 1
+  rescue Errno::ENOENT => e
+    warn "Error: File not found (#{e.message})"
+    exit 1
+  end
+
+  def cmd_render(args)
+    data_str = nil
+    data_file = nil
+    strict = false
+    use_helpers = true
+
+    parser = OptionParser.new do |o|
+      o.banner = 'Usage: mustacheforge render <template-file> [options]'
+      o.on('-d', '--data JSON', 'Inline JSON context') { |v| data_str = v }
+      o.on('-f', '--data-file FILE', 'JSON context file') { |v| data_file = v }
+      o.on('--strict', 'Fail if any template variable is missing from context') { strict = true }
+      o.on('--no-helpers', 'Disable built-in lambda helpers') { use_helpers = false }
+    end
+    parser.parse!(args)
+
+    tpl_file = args.shift
+    if tpl_file.nil?
+      warn parser
+      exit 1
+    end
+
+    source = File.read(tpl_file, encoding: 'UTF-8')
+    raw_json = if data_file
+                 File.read(data_file, encoding: 'UTF-8')
+               elsif data_str
+                 data_str
+               else
+                 '{}'
+               end
+    ctx = JSON.parse(raw_json)
+
+    if strict
+      missing = Mustache::Analyzer.missing_keys(source, ctx)
+      unless missing.empty?
+        warn "Strict mode error: missing context keys: #{missing.join(', ')}"
+        exit 2
+      end
+    end
+
+    effective_ctx = use_helpers ? Mustache::Helpers.merge_into(ctx) : ctx
+    print Mustache.render(source, effective_ctx)
+  end
+
+  def cmd_validate(args)
+    tpl_file = args.shift
+    if tpl_file.nil?
+      warn 'Usage: mustacheforge validate <template-file>'
+      exit 1
+    end
+
+    source = File.read(tpl_file, encoding: 'UTF-8')
+    result = Mustache::Analyzer.validate(source)
+
+    result[:warnings].each do |w|
+      warn "WARNING [line #{w[:line]}, col #{w[:column]}]: #{w[:message]}"
+    end
+
+    if result[:valid]
+      puts "OK: #{tpl_file} is valid Mustache."
+    else
+      result[:errors].each do |e|
+        warn "ERROR [line #{e[:line]}, col #{e[:column]}]: #{e[:message]}"
+      end
+      exit 1
+    end
+  end
+
+  def cmd_inspect(args)
+    tpl_file = args.shift
+    if tpl_file.nil?
+      warn 'Usage: mustacheforge inspect <template-file>'
+      exit 1
+    end
+
+    source = File.read(tpl_file, encoding: 'UTF-8')
+    report = Mustache::Analyzer.analyze(source)
+    summary = {
+      file: tpl_file,
+      variables: report[:variables],
+      sections: report[:sections],
+      inverted_sections: report[:inverted_sections],
+      partials: report[:partials],
+      comments: report[:comments],
+      tags: report[:tags],
+      max_depth: report[:max_depth]
+    }
+    puts JSON.pretty_generate(summary)
+  end
+
+  def cmd_bench(args)
+    iterations = (args.shift || 2000).to_i
+    iterations = 2000 if iterations <= 0
+
+    tpl = <<~TPL
+      <div class="card">
+        <h2>{{title}}</h2>
+        <ul>{{#items}}<li>{{name}}: {{#currency}}{{price}}{{/currency}}</li>{{/items}}</ul>
+      </div>
+    TPL
+    ctx = {
+      'title' => 'Order Summary',
+      'items' => (1..10).map { |i| { 'name' => "Item #{i}", 'price' => i * 12.5 } }
+    }
+    helper_ctx = Mustache::Helpers.merge_into(ctx)
+    compiled = Mustache::Template.new(tpl)
+
+    GC.start
+    t_direct = Benchmark.realtime { iterations.times { Mustache.render(tpl, helper_ctx) } }
+    t_compiled = Benchmark.realtime { iterations.times { compiled.render(helper_ctx) } }
+
+    puts "MustacheForge Benchmark (#{iterations} iterations)"
+    puts format('  Uncompiled render : %.4fs (%.0f ops/sec)', t_direct, iterations / t_direct)
+    puts format('  Compiled render   : %.4fs (%.0f ops/sec)', t_compiled, iterations / t_compiled)
+  end
+
+  def cmd_serve(args)
+    host = '127.0.0.1'
+    port = 4567
+    parser = OptionParser.new do |o|
+      o.banner = 'Usage: mustacheforge serve [options]'
+      o.on('-H', '--host HOST', 'Bind host (default 127.0.0.1)') { |v| host = v }
+      o.on('-p', '--port PORT', Integer, 'Bind port (default 4567)') { |v| port = v }
+    end
+    parser.parse!(args)
+
+    Mustache::Studio.new(host: host, port: port).start
+  end
+
+  def print_help
+    puts <<~HELP
+      MustacheForge v#{Mustache::VERSION} — Enhanced Mustache template engine & Web Studio
+
+      Usage:
+        mustacheforge <command> [options]
+
+      Commands:
+        render <file>       Render a template with JSON context (-d/-f, --strict, --no-helpers)
+        validate <file>     Validate template syntax with line/column diagnostics
+        inspect <file>      Inspect variables, sections, partials, and nesting depth (JSON)
+        bench [iterations]  Run reproducible rendering benchmark (default: 2000)
+        serve               Launch interactive Web Studio (default: http://127.0.0.1:4567)
+        version             Print version
+        help                Show this help message
+    HELP
+  end
+end
+
+MustacheForgeCLI.run(ARGV)

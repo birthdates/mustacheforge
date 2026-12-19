@@ -3,6 +3,9 @@ require 'mustache/template'
 require 'mustache/context'
 require 'mustache/settings'
 require 'mustache/utils'
+require 'mustache/analyzer'
+require 'mustache/helpers'
+require 'mustache/store'
 
 # Mustache is the base class from which your Mustache subclasses
 # should inherit (though it can be used on its own).

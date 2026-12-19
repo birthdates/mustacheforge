@@ -1,6 +1,10 @@
-require 'simplecov'
-SimpleCov.start do
-  add_filter '/test/'
+begin
+  require 'simplecov'
+  SimpleCov.start do
+    add_filter '/test/'
+  end
+rescue LoadError
+  # simplecov is optional when running tests directly with stdlib minitest
 end
 
 require 'minitest/autorun'
