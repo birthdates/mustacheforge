@@ -148,10 +148,13 @@ module MustacheForgeCLI
     }
     helper_ctx = Mustache::Helpers.merge_into(ctx)
     compiled = Mustache::Template.new(tpl)
+    view = Mustache.new
+    mustache_ctx = Mustache::Context.new(view)
+    mustache_ctx.push(helper_ctx)
 
     GC.start
     t_direct = Benchmark.realtime { iterations.times { Mustache.render(tpl, helper_ctx) } }
-    t_compiled = Benchmark.realtime { iterations.times { compiled.render(helper_ctx) } }
+    t_compiled = Benchmark.realtime { iterations.times { compiled.render(mustache_ctx) } }
 
     puts "MustacheForge Benchmark (#{iterations} iterations)"
     puts format('  Uncompiled render : %.4fs (%.0f ops/sec)', t_direct, iterations / t_direct)
